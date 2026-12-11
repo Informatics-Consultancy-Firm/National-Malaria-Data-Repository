@@ -9,7 +9,7 @@
    Edit PRECACHE below to match the files sitting beside index.html.
 */
 
-const APP_VERSION   = 'nmdr-2026-12-11c';
+const APP_VERSION   = 'nmdr-2026-12-11d';
 const SHELL_CACHE   = 'nmdr-shell-' + APP_VERSION;
 const RUNTIME_CACHE = 'nmdr-runtime';
 /* Holds the last answer from each script or data service, for example a TPR
@@ -301,8 +301,61 @@ self.addEventListener('fetch', event => {
     return;
   }
 
+  /* The portal page and the auto update pages always come fresh from the
+     network when the phone is online, so the newest version shows the moment
+     they are opened. With no network, or a network too slow to answer, the
+     saved copy is shown instead. */
+  if (sameOrigin && isLiveFile(url)) {
+    event.respondWith(networkFirstPage(req));
+    return;
+  }
+
   event.respondWith(cacheFirst(req, sameOrigin));
 });
+
+/* Files always fetched fresh when online. Keep in step with AUTO_UPDATE in index.html. */
+const LIVE_FILES = [
+  'index.html',
+  'mocm_phu_new.html',
+  'mocm_hospital_new.html',
+  'mocm_hospital_v2_new.html',
+  'mocm_lab_new.html'
+];
+const SCOPE_PATH = new URL('./', self.location).pathname;   // the portal folder
+const LIVE_WAIT_MS = 6000;   // longer than this on a weak line: show the saved copy
+
+function isLiveFile(url) {
+  if (url.pathname === SCOPE_PATH) return true;               // portal opened as the folder
+  const name = url.pathname.split('/').pop();
+  return url.pathname.startsWith(SCOPE_PATH) && LIVE_FILES.includes(name);
+}
+
+async function networkFirstPage(req) {
+  const shell = await caches.open(SHELL_CACHE);
+  const key = req.url.split('?')[0].split('#')[0];
+
+  const fromNetwork = fetch(req.url.split('#')[0], { cache: 'no-cache', credentials: 'same-origin' })
+    .then(async res => {
+      if (res && res.ok) await shell.put(key, res.clone());
+      return res;
+    });
+
+  const saved = await shell.match(key, { ignoreSearch: true });
+  if (!saved) {
+    try { return await fromNetwork; }
+    catch (e) { return cacheFirst(req, true); }   // falls back to offline.html
+  }
+
+  /* Wait a short while for the fresh copy. If it does not come in time, show
+     the saved copy now; the download carries on and is used next time. */
+  const timeout = new Promise(resolve => setTimeout(() => resolve(null), LIVE_WAIT_MS));
+  try {
+    const res = await Promise.race([fromNetwork, timeout]);
+    if (res && res.ok) return res;
+  } catch (e) { /* offline */ }
+  fromNetwork.catch(() => {});
+  return saved;
+}
 
 async function cacheFirst(req, sameOrigin) {
   const shell = await caches.open(SHELL_CACHE);
