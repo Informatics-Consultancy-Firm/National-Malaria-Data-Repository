@@ -5298,7 +5298,8 @@ window.addEventListener('beforeinstallprompt', function(){ canPrompt = true; });
 (function () {
   if (!('serviceWorker' in navigator)) return;
 
-  /* Files updated automatically on open. Add or remove names here. */
+  /* Files updated automatically on open. Add or remove names here, and in
+     LIVE_FILES in sw.js. */
   var AUTO_UPDATE = [
     './mocm_hospital_new.html',
     './mocm_hospital_v2_new.html',
@@ -5359,9 +5360,9 @@ window.addEventListener('beforeinstallprompt', function(){ canPrompt = true; });
     }).catch(function () { status(''); });
   }
 
-  /* after the page has settled, so sign in and the first screen are not slowed */
+  /* as soon as the portal has loaded */
   window.addEventListener('load', function () {
-    setTimeout(check, 3000);
+    check();
     /* the flag only guards this one open; clear it a little later */
     setTimeout(function () { try { sessionStorage.removeItem(RELOAD_FLAG); } catch (e) {} }, 60000);
   });
