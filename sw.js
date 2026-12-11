@@ -1,11 +1,15 @@
 /* NMDR Portal service worker
    Offline first. Pages are served from cache so the portal opens with no
-   network. New versions arrive only when the user presses Update.
+   network. Every time the portal is opened online it checks for new files on
+   its own and brings them in, so nobody has to press Update. The Update button
+   still works for anyone who wants to force a check.
+
+   When you publish a change to sw.js itself, change APP_VERSION below.
 
    Edit PRECACHE below to match the files sitting beside index.html.
 */
 
-const APP_VERSION   = 'nmdr-2026-09-11d';
+const APP_VERSION   = 'nmdr-2026-12-11c';
 const SHELL_CACHE   = 'nmdr-shell-' + APP_VERSION;
 const RUNTIME_CACHE = 'nmdr-runtime';
 /* Holds the last answer from each script or data service, for example a TPR
@@ -78,10 +82,10 @@ const PRECACHE = [
   './ir_data.html',
   './ir_report.html',
   './me_reports.html',
-  './mocm_hospital.html',
-  './mocm_hospital_v2.html',
-  './mocm_lab.html',
-  './mocm_phu.html',
+  './mocm_hospital_new.html',
+  './mocm_hospital_v2_new.html',
+  './mocm_lab_new.html',
+  './mocm_phu_new.html',
   './mpd.html',
   './mpr.html',
   './navigation.html',
@@ -190,9 +194,9 @@ async function cacheWithAssets(url, cache, seen, depth) {
 
   let res;
   try {
-    res = await fetch(new Request(url, { cache: 'reload', mode: 'cors', credentials: 'omit' }));
+    res = await fetch(new Request(url, { cache: 'no-cache', mode: 'cors', credentials: 'omit' }));
   } catch (e) {
-    try { res = await fetch(new Request(url, { cache: 'reload', mode: 'no-cors' })); }
+    try { res = await fetch(new Request(url, { cache: 'no-cache', mode: 'no-cors' })); }
     catch (e2) {
       /* The network itself failed. This is NOT the same as a file that is not
          in the repo, and the Update button must be able to tell the two apart,
@@ -235,6 +239,9 @@ async function cacheWithAssets(url, cache, seen, depth) {
 /* ---------------------------------------------------------------- install */
 
 self.addEventListener('install', event => {
+  /* A new sw.js takes over straight away instead of waiting for every tab to
+     close. The page reloads itself once when this happens. */
+  self.skipWaiting();
   event.waitUntil((async () => {
     const cache = await caches.open(SHELL_CACHE);
     const seen = new Set();
@@ -392,7 +399,7 @@ self.addEventListener('message', event => {
   if (data.type === 'REFRESH_CONTENT') {
     // Always reply, including on failure, or the page waits for the timeout.
     event.waitUntil(
-      refreshContent().then(reply, function (err) {
+      refreshContent(Array.isArray(data.only) ? data.only : null).then(reply, function (err) {
         reply({ type: 'REFRESH_DONE', updated: 0, failed: [], error: String(err && err.message || err) });
       })
     );
@@ -420,22 +427,60 @@ async function dropStaging() {
 }
 
 /* moves everything downloaded into the caches the portal actually reads */
+/* True when the new copy differs from the one already held. ETag or
+   Last-Modified is used when both copies carry it, otherwise the bytes. */
+async function differs(oldRes, newRes) {
+  if (!oldRes) return true;
+  if (oldRes.type === 'opaque' || newRes.type === 'opaque') return false;
+  for (const h of ['ETag', 'Last-Modified']) {
+    const a = oldRes.headers.get(h), b = newRes.headers.get(h);
+    if (a && b) return a !== b;
+  }
+  try {
+    const [a, b] = await Promise.all([oldRes.clone().arrayBuffer(), newRes.clone().arrayBuffer()]);
+    if (a.byteLength !== b.byteLength) return true;
+    const x = new Uint8Array(a), y = new Uint8Array(b);
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return true;
+    return false;
+  } catch (e) { return true; }
+}
+
+const PORTAL_PATHS = [new URL('./', self.location).href, new URL('./index.html', self.location).href];
+
 async function commitStaging() {
   let moved = 0;
+  const changed = [];
   for (const [stageName, liveName] of [[STAGE_SHELL, SHELL_CACHE], [STAGE_RUNTIME, RUNTIME_CACHE]]) {
     const stage = await caches.open(stageName);
     const live  = await caches.open(liveName);
     const keys  = await stage.keys();
     for (const req of keys) {
       const res = await stage.match(req);
-      if (res) { await live.put(req, res); moved++; }
+      if (!res) continue;
+      const old = await live.match(req);
+      if (await differs(old, res)) changed.push(req.url);
+      await live.put(req, res);
+      moved++;
     }
   }
   await dropStaging();
-  return moved;
+  return { moved, changed };
 }
 
-async function refreshContent() {
+/* The automatic check on open and the Update button share one run. If one is
+   already going, the second simply waits for the same result, so the two can
+   never write into the staging caches at the same time. */
+let refreshRunning = null;
+function refreshContent(only) {
+  if (!refreshRunning) {
+    refreshRunning = doRefresh(only).finally(() => { refreshRunning = null; });
+  }
+  return refreshRunning;
+}
+
+/* only: a list of files to check (the automatic check on open sends one).
+   Without it, everything held on the device is checked (the Update button). */
+async function doRefresh(only) {
   const shell   = await caches.open(SHELL_CACHE);
   const runtime = await caches.open(RUNTIME_CACHE);
 
@@ -446,6 +491,9 @@ async function refreshContent() {
 
   const targets = new Map();   // url -> the staging cache it belongs in
 
+  if (only && only.length) {
+    for (const url of only) targets.set(new URL(url, self.location).href, stageShell);
+  } else {
   for (const url of PRECACHE) {
     targets.set(new URL(url, self.location).href, stageShell);
   }
@@ -455,6 +503,7 @@ async function refreshContent() {
         if (!targets.has(req.url)) targets.set(req.url, stage);
       }
     }
+  }
   }
 
   let updated = 0;
@@ -488,11 +537,13 @@ async function refreshContent() {
     };
   }
 
-  const moved = await commitStaging();
+  const { moved, changed } = await commitStaging();
   return {
     type: 'REFRESH_DONE',
     complete: true,
     updated: moved || updated,
+    changed: changed.length,
+    portalChanged: changed.some(u => PORTAL_PATHS.includes(u.split('?')[0].split('#')[0])),
     failed: [],
     missing: missing.length,
     version: APP_VERSION
