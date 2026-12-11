@@ -3362,9 +3362,9 @@ function doRemove(id){
     <div id="survey-report" class="tab-content"><div class="iframe-pane"><iframe id="frame-survey-report" src="" data-src="survey_report.html" loading="lazy" allow="fullscreen"></iframe></div></div>
     <div id="dct-sbd" class="tab-content"><div class="iframe-pane"><iframe id="frame-dct-sbd" src="" data-src="https://mohamedsillahkanu.github.io/SBD-final-final-version2.3/" loading="lazy" allow="fullscreen"></iframe></div></div>
     <div id="dct-tes" class="tab-content"><div class="iframe-pane"><iframe id="frame-dct-tes" src="" data-src="https://mohamedsillahkanu.github.io/TES-v3/" loading="lazy" allow="fullscreen"></iframe></div></div>
-    <div id="dct-mocm-phu" class="tab-content"><div class="iframe-pane"><iframe id="frame-dct-mocm-phu" src="" data-src="mocm_phu.html" loading="lazy" allow="fullscreen"></iframe></div></div>
-    <div id="dct-mocm-hospital" class="tab-content"><div class="iframe-pane"><iframe id="frame-dct-mocm-hospital" src="" data-src="mocm_hospital.html" loading="lazy" allow="fullscreen"></iframe></div></div>
-    <div id="dct-mocm-lab" class="tab-content"><div class="iframe-pane"><iframe id="frame-dct-mocm-lab" src="" data-src="mocm_lab.html" loading="lazy" allow="fullscreen"></iframe></div></div>
+    <div id="dct-mocm-phu" class="tab-content"><div class="iframe-pane"><iframe id="frame-dct-mocm-phu" src="" data-src="mocm_phu_new.html" loading="lazy" allow="fullscreen"></iframe></div></div>
+    <div id="dct-mocm-hospital" class="tab-content"><div class="iframe-pane"><iframe id="frame-dct-mocm-hospital" src="" data-src="mocm_hospital_new.html" loading="lazy" allow="fullscreen"></iframe></div></div>
+    <div id="dct-mocm-lab" class="tab-content"><div class="iframe-pane"><iframe id="frame-dct-mocm-lab" src="" data-src="mocm_lab_new.html" loading="lazy" allow="fullscreen"></iframe></div></div>
     <div id="dct-warehouse" class="tab-content"><div class="iframe-pane"><iframe id="frame-dct-warehouse" src="" data-src="warehouse.html" loading="lazy" allow="fullscreen"></iframe></div></div>
     <div id="dct-sbc" class="tab-content"><div class="iframe-pane"><iframe id="frame-dct-sbc" src="" data-src="form_k.html" loading="lazy" allow="fullscreen"></iframe></div></div>
     <div id="dct-microplan" class="tab-content"><div class="iframe-pane"><iframe id="frame-dct-microplan" src="" data-src="https://informatics-consultancy-firm.github.io/Micro_Planning_ITN_Mass_Campaign_2027/" loading="lazy" allow="fullscreen"></iframe></div></div>
@@ -5285,5 +5285,96 @@ window.addEventListener('beforeinstallprompt', function(){ canPrompt = true; });
 
 </script>
 <script src="nmdr-offline.js"></script>
+<script>
+/* Automatic update. Runs every time the portal is opened, with nothing to
+   press. Offline it does nothing and the saved copy opens as before.
+
+   1. A new sw.js is picked up and takes over, then the page reloads once.
+   2. The service worker checks only the files in AUTO_UPDATE below (and the
+      files they use) for a newer copy and swaps them in all at once (a failed
+      download keeps the old set). Everything else still updates with the
+      Update button.
+   3. These pages get the new copy the next time they are opened. */
+(function () {
+  if (!('serviceWorker' in navigator)) return;
+
+  /* Files updated automatically on open. Add or remove names here. */
+  var AUTO_UPDATE = [
+    './mocm_hospital_new.html',
+    './mocm_hospital_v2_new.html',
+    './mocm_lab_new.html',
+    './mocm_phu_new.html'
+  ];
+
+  var RELOAD_FLAG = 'nmdr-auto-reloaded';
+  var typed = false;
+  document.addEventListener('input', function () { typed = true; }, true);
+
+  function status(text) {
+    var el = document.getElementById('nmdrUpdateStatus');
+    if (el) el.textContent = text ? ' ' + text : '';
+  }
+
+  function reloadOnce() {
+    if (typed) { status('· new version on next open'); return; }
+    try {
+      if (sessionStorage.getItem(RELOAD_FLAG)) return;   // never loop
+      sessionStorage.setItem(RELOAD_FLAG, '1');
+    } catch (e) {}
+    window.location.reload();
+  }
+
+  /* a new sw.js has taken over */
+  var hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', function () {
+    if (hadController) reloadOnce();
+    hadController = true;
+  });
+
+  function askWorker(sw, msg, timeoutMs) {
+    return new Promise(function (resolve) {
+      var ch = new MessageChannel();
+      var t = setTimeout(function () { resolve(null); }, timeoutMs);
+      ch.port1.onmessage = function (e) { clearTimeout(t); resolve(e.data); };
+      sw.postMessage(msg, [ch.port2]);
+    });
+  }
+
+  function check() {
+    if (!navigator.onLine) return;
+    navigator.serviceWorker.getRegistration().then(function (reg) {
+      if (!reg) return navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });
+      return reg.update().catch(function () {}).then(function () { return reg; });
+    }).then(function () {
+      return navigator.serviceWorker.ready;
+    }).then(function (reg) {
+      if (!reg || !reg.active) return;
+      status('· checking');
+      return askWorker(reg.active, { type: 'REFRESH_CONTENT', only: AUTO_UPDATE }, 300000).then(function (r) {
+        if (!r || !r.complete) { status(''); return; }
+        if (r.portalChanged) { status('· updated'); reloadOnce(); return; }
+        status(r.changed ? '· updated' : '');
+        if (r.changed) setTimeout(function () { status(''); }, 6000);
+      });
+    }).catch(function () { status(''); });
+  }
+
+  /* after the page has settled, so sign in and the first screen are not slowed */
+  window.addEventListener('load', function () {
+    setTimeout(check, 3000);
+    /* the flag only guards this one open; clear it a little later */
+    setTimeout(function () { try { sessionStorage.removeItem(RELOAD_FLAG); } catch (e) {} }, 60000);
+  });
+
+  /* phones keep the app in the background for days, so check again when it comes back */
+  var lastCheck = Date.now();
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && Date.now() - lastCheck > 30 * 60 * 1000) {
+      lastCheck = Date.now();
+      check();
+    }
+  });
+})();
+</script>
 </body>
 </html>
